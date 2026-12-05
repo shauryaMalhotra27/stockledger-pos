@@ -1,0 +1,25 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: stockledger
+      POSTGRES_PASSWORD: stockledger_dev_password
+      POSTGRES_DB: stockledger
+    ports:
+      - "5439:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U stockledger"]
+      interval: 5s
+      retries: 10
+  api:
+    build: ./backend
+    ports:
+      - "4009:4009"
+    environment:
+      DATABASE_URL: postgresql://stockledger:stockledger_dev_password@postgres:5432/stockledger
+      JWT_SECRET: production-stockledger-jwt-secret-change-me
+      JWT_REFRESH_SECRET: production-stockledger-refresh-secret-change-me
+      FRONTEND_URL: http://localhost:3009
+    depends_on:
+      postgres:
+        condition: service_healthy

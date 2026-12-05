@@ -1,0 +1,383 @@
+generator client {
+  provider   = "prisma-client"
+  output     = "../generated/prisma"
+  engineType = "client"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  OWNER
+  MANAGER
+  CASHIER
+  INVENTORY_CLERK
+  ACCOUNTANT
+}
+
+enum BarcodeFormat {
+  EAN13
+  CODE128
+  QR
+}
+
+enum MovementType {
+  STOCK_IN
+  STOCK_OUT
+  SALE
+  SALE_VOID
+  PURCHASE_RECEIPT
+  TRANSFER_OUT
+  TRANSFER_IN
+  ADJUSTMENT
+}
+
+enum AlertStatus {
+  OPEN
+  ACKNOWLEDGED
+  RESOLVED
+}
+
+enum PoStatus {
+  DRAFT
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+enum SaleStatus {
+  COMPLETED
+  HELD
+  VOIDED
+  REFUNDED
+}
+
+enum PaymentMethod {
+  CASH
+  CARD
+  UPI
+  CREDIT
+  SPLIT
+}
+
+model Organization {
+  id                 String   @id @default(uuid())
+  name               String
+  taxId              String?
+  currencyCode       String   @default("USD")
+  invoicePrefix      String   @default("INV")
+  allowNegativeStock Boolean  @default(false)
+  defaultTaxBps      Int      @default(500)
+  createdAt          DateTime @default(now())
+
+  branches       Branch[]
+  users          User[]
+  categories     Category[]
+  products       Product[]
+  suppliers      Supplier[]
+  purchaseOrders PurchaseOrder[]
+  customers      Customer[]
+  sales          Sale[]
+  transfers      StockTransfer[]
+  auditLogs      AuditLog[]
+}
+
+model Branch {
+  id             String  @id @default(uuid())
+  organizationId String
+  code           String
+  name           String
+  address        String
+  phone          String?
+  isDefault      Boolean @default(false)
+  isActive       Boolean @default(true)
+
+  organization   Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  userAccess     UserBranchAccess[]
+  stocks         BranchStock[]
+  movements      StockMovement[]
+  alerts         LowStockAlert[]
+  purchaseOrders PurchaseOrder[]
+  sales          Sale[]
+  outgoingTx     StockTransfer[]    @relation("FromBranch")
+  incomingTx     StockTransfer[]    @relation("ToBranch")
+
+  @@unique([organizationId, code])
+}
+
+model User {
+  id             String   @id @default(uuid())
+  organizationId String
+  email          String   @unique
+  passwordHash   String
+  pinCode        String?
+  fullName       String
+  role           UserRole @default(CASHIER)
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+
+  organization Organization       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branches     UserBranchAccess[]
+  sales        Sale[]
+  movements    StockMovement[]
+  auditLogs    AuditLog[]
+}
+
+model UserBranchAccess {
+  userId   String
+  branchId String
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Cascade)
+
+  @@id([userId, branchId])
+}
+
+model Category {
+  id             String @id @default(uuid())
+  organizationId String
+  name           String
+  slug           String
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  products     Product[]
+
+  @@unique([organizationId, slug])
+}
+
+model Product {
+  id                String        @id @default(uuid())
+  organizationId    String
+  categoryId        String
+  sku               String
+  barcode           String
+  barcodeFormat     BarcodeFormat @default(EAN13)
+  name              String
+  unit              String        @default("PCS")
+  costPriceCents    Int
+  sellingPriceCents Int
+  taxRateBps        Int           @default(500)
+  isActive          Boolean       @default(true)
+  createdAt         DateTime      @default(now())
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  category     Category            @relation(fields: [categoryId], references: [id])
+  branchStocks BranchStock[]
+  movements    StockMovement[]
+  alerts       LowStockAlert[]
+  poItems      PurchaseOrderItem[]
+  saleItems    SaleItem[]
+  txItems      StockTransferItem[]
+
+  @@unique([organizationId, sku])
+  @@unique([organizationId, barcode])
+}
+
+model BranchStock {
+  id             String @id @default(uuid())
+  branchId       String
+  productId      String
+  quantityOnHand Int    @default(0)
+  reorderPoint   Int    @default(10)
+  reorderQty     Int    @default(25)
+  binLocation    String @default("A1-S1")
+
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+
+  @@unique([branchId, productId])
+}
+
+model StockMovement {
+  id            String       @id @default(uuid())
+  branchId      String
+  productId     String
+  type          MovementType
+  qtyDelta      Int
+  balanceAfter  Int
+  unitCostCents Int?
+  referenceType String?
+  referenceId   String?
+  reason        String?
+  createdById   String
+  createdAt     DateTime     @default(now())
+
+  branch    Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product   Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+  createdBy User    @relation(fields: [createdById], references: [id])
+}
+
+model LowStockAlert {
+  id           String      @id @default(uuid())
+  branchId     String
+  productId    String
+  currentQty   Int
+  reorderPoint Int
+  status       AlertStatus @default(OPEN)
+  triggeredAt  DateTime    @default(now())
+  resolvedAt   DateTime?
+
+  branch  Branch  @relation(fields: [branchId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id], onDelete: Cascade)
+}
+
+model StockTransfer {
+  id             String   @id @default(uuid())
+  organizationId String
+  fromBranchId   String
+  toBranchId     String
+  transferNumber String
+  status         String   @default("IN_TRANSIT")
+  createdAt      DateTime @default(now())
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  fromBranch   Branch              @relation("FromBranch", fields: [fromBranchId], references: [id])
+  toBranch     Branch              @relation("ToBranch", fields: [toBranchId], references: [id])
+  items        StockTransferItem[]
+}
+
+model StockTransferItem {
+  id         String @id @default(uuid())
+  transferId String
+  productId  String
+  quantity   Int
+
+  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product  Product       @relation(fields: [productId], references: [id])
+}
+
+model Supplier {
+  id               String @id @default(uuid())
+  organizationId   String
+  name             String
+  contactPerson    String?
+  email            String?
+  phone            String
+  paymentTermsDays Int    @default(30)
+
+  organization   Organization    @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  purchaseOrders PurchaseOrder[]
+}
+
+model PurchaseOrder {
+  id             String   @id @default(uuid())
+  organizationId String
+  branchId       String
+  supplierId     String
+  poNumber       String
+  status         PoStatus @default(ORDERED)
+  subtotalCents  Int
+  taxCents       Int
+  totalCents     Int
+  createdAt      DateTime @default(now())
+
+  organization Organization        @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch       Branch              @relation(fields: [branchId], references: [id])
+  supplier     Supplier            @relation(fields: [supplierId], references: [id])
+  items        PurchaseOrderItem[]
+
+  @@unique([organizationId, poNumber])
+}
+
+model PurchaseOrderItem {
+  id              String @id @default(uuid())
+  purchaseOrderId String
+  productId       String
+  orderedQty      Int
+  receivedQty     Int    @default(0)
+  unitCostCents   Int
+  taxRateBps      Int    @default(500)
+
+  purchaseOrder PurchaseOrder @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  product       Product       @relation(fields: [productId], references: [id])
+}
+
+model Customer {
+  id                  String @id @default(uuid())
+  organizationId      String
+  name                String
+  phone               String
+  email               String?
+  loyaltyPoints       Int    @default(0)
+  creditLimitCents    Int    @default(0)
+  currentBalanceCents Int    @default(0)
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  sales        Sale[]
+
+  @@unique([organizationId, phone])
+}
+
+model Sale {
+  id             String        @id @default(uuid())
+  organizationId String
+  branchId       String
+  cashierId      String
+  customerId     String?
+  invoiceNumber  String
+  status         SaleStatus    @default(COMPLETED)
+  paymentMethod  PaymentMethod @default(CASH)
+  subtotalCents  Int
+  discountCents  Int           @default(0)
+  taxCents       Int
+  totalCents     Int
+  paidCents      Int
+  changeCents    Int           @default(0)
+  notes          String?
+  soldAt         DateTime      @default(now())
+
+  organization Organization  @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  branch       Branch        @relation(fields: [branchId], references: [id])
+  cashier      User          @relation(fields: [cashierId], references: [id])
+  customer     Customer?     @relation(fields: [customerId], references: [id])
+  items        SaleItem[]
+  payments     SalePayment[]
+
+  @@unique([organizationId, invoiceNumber])
+}
+
+model SaleItem {
+  id                     String @id @default(uuid())
+  saleId                 String
+  productId              String
+  skuSnapshot            String
+  nameSnapshot           String
+  quantity               Int
+  unitPriceCents         Int
+  costPriceSnapshotCents Int
+  discountCents          Int    @default(0)
+  taxRateBps             Int
+  taxCents               Int
+  lineTotalCents         Int
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model SalePayment {
+  id            String        @id @default(uuid())
+  saleId        String
+  method        PaymentMethod
+  amountCents   Int
+  referenceCode String?
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+}
+
+model AuditLog {
+  id             String   @id @default(uuid())
+  organizationId String
+  branchId       String?
+  actorId        String
+  action         String
+  entityType     String
+  entityId       String
+  beforeJson     Json?
+  afterJson      Json?
+  createdAt      DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  actor        User         @relation(fields: [actorId], references: [id])
+}
